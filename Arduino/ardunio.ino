@@ -1,23 +1,22 @@
+
 #include <DHT.h>
 #include <WiFiS3.h>
 #include <ArduinoHttpClient.h>
 
-// WIFI-INSTELLINGEN
-// Vul hier je eigen wifi-gegevens in voordat je de code uploadt.
-const char ssid[] = "VUL_HIER_JE_WIFI_NAAM_IN";
-const char password[] = "VUL_HIER_JE_WIFI_WACHTWOORD_IN";
+// WIFI INSTELLINGEN
+const char ssid[] = "JOUW_WIFI_NAAM";
+const char password[] = "JOUW_WIFI_WACHTWOORD";
 
-// WEB SERVER VOOR POMPCOMMANDO'S
+// WEB SERVER
 WiFiServer server(8000);
-
 const int motorA_DIR = 12;
 const int motorA_PWM = 3;
 const int motorA_BRAKE = 9;
 
 // HOME ASSISTANT
-const char homeServer[] = "192.168.2.12";
+const char homeServer[] = "HOME_ASSISTANT_IP";
 const int port = 80;
-const char webhook[] = "/api/webhook/arduino_uno_r4";
+const char webhook[] = "/api/webhook/JOUW_WEBHOOK_ID";
 
 // SENSOREN
 const int sensorPin = A0;
@@ -50,7 +49,6 @@ void setup() {
   pinMode(motorA_DIR, OUTPUT);
   pinMode(motorA_PWM, OUTPUT);
   pinMode(motorA_BRAKE, OUTPUT);
-
   Serial.begin(9600);
   dht.begin();
 
@@ -61,7 +59,7 @@ void setup() {
 
   while (WiFi.status() != WL_CONNECTED) {
     delay(1000);
-    Serial.print(".");
+    Serial.println("Bezig met verbinden...");
   }
 
   Serial.println();
@@ -71,28 +69,34 @@ void setup() {
   Serial.println(WiFi.localIP());
 
   server.begin();
+
   Serial.println("Webserver gestart!");
 }
 
 void loop() {
-  // Sensorwaarden uitlezen
+
+  // Sensorwaarden uitlezen en controlleren
   float temperatuur = dht.readTemperature();
   float luchtvochtigheid = dht.readHumidity();
-  int grondvochtigheid = analogRead(sensorPin);
+  int waarde = analogRead(sensorPin);
+
+  waarde = checkGroundSensor(waarde);
+  checkDHTSensor(temperatuur, luchtvochtigheid);
 
   Serial.print("IP-adres Arduino: ");
   Serial.println(WiFi.localIP());
 
-  // JSON maken voor Home Assistant
+  // JSON maken
   String json = "{";
 
   json += "\"apparaat\":\"Arduino UNO R4\",";
-  json += "\"grondvochtigheid\":" + String(grondvochtigheid) + ",";
+  json += "\"water\":" + String(waarde) + ",";
 
   json += "\"temperatuur\":";
   json += isnan(temperatuur) ? "null" : String(temperatuur, 1);
   json += ",";
 
+  // Pompstatus is tekst en moet daarom tussen aanhalingstekens staan
   json += "\"pompstatus\":\"";
   json += pomp;
   json += "\",";
@@ -102,15 +106,15 @@ void loop() {
 
   json += "}";
 
+  // Gegevens versturen
   Serial.println("Sensorwaarden:");
   Serial.println(json);
 
   send(json);
 
-  // Webserver controleren op pompcommando's
-  // Let op: tijdens deze wachttijd kan de Arduino geen nieuw GET-commando verwerken.
   delay(5000);
 
+  // Webserver controleren op pompcommando's
   WiFiClient webClient = server.available();
 
   if (webClient) {
@@ -119,7 +123,7 @@ void loop() {
     String request = webClient.readStringUntil('\r');
     Serial.println(request);
 
-    // HTTP-headers uitlezen
+    // HTTP headers uitlezen
     while (webClient.connected()) {
       String header = webClient.readStringUntil('\n');
       if (header == "\r" || header.length() == 0) {
@@ -133,18 +137,13 @@ void loop() {
       pompAan();
       response = "Waterpomp staat AAN";
       Serial.println(response);
-    } else if (request.indexOf("GET /pomp/uit ") >= 0) {
+    }
+
+    else if (request.indexOf("GET /pomp/uit ") >= 0) {
       pompUit();
       response = "Waterpomp staat UIT";
       Serial.println(response);
     }
-
-    // Antwoord terugsturen
-    webClient.println("HTTP/1.1 200 OK");
-    webClient.println("Content-Type: text/plain");
-    webClient.println("Connection: close");
-    webClient.println();
-    webClient.println(response);
 
     delay(10);
     webClient.stop();
@@ -154,13 +153,13 @@ void loop() {
 }
 
 void send(String json) {
+
   if (WiFi.status() != WL_CONNECTED) {
     Serial.println("Wifi niet verbonden!");
     return;
   }
 
   Serial.println("Versturen naar Home Assistant...");
-
   client.beginRequest();
   client.post(webhook);
   client.sendHeader("Content-Type", "application/json");
@@ -170,15 +169,31 @@ void send(String json) {
   client.print(json);
   client.endRequest();
 
-  int statusCode = client.responseStatusCode();
-
-  Serial.print("HTTP status: ");
-  Serial.println(statusCode);
-
-  String response = client.responseBody();
-
-  Serial.println("Antwoord:");
-  Serial.println(response);
-
+  // Antwoord ontvangen
+  getStatus(client.responseStatusCode());
   client.stop();
+}
+
+void getStatus(int code) {
+  if (code == 200) Serial.println("Verzonden naar Home Assistant!");
+  if (code == 404) Serial.println("Niet gevonden na het verzenden naar Home Assistant");
+  if (code == 500) Serial.println("Server fout");
+  if (code == -3) Serial.println("Verbinding mislukt");
+}
+
+void checkDHTSensor(float temperatuur, float luchtvochtigheid) {
+  if (isnan(temperatuur) || isnan(luchtvochtigheid)) {
+    Serial.println("Fout bij uitlezen DHT-sensor!");
+    return;
+  }
+}
+
+int checkGroundSensor(int waarde) {
+  if (waarde == 0) {
+    Serial.println("Fout bij uitlezen van de grondvochigheidssensor!");
+    delay(5000);
+    return 0;
+  } else {
+    return waarde;
+  }
 }
